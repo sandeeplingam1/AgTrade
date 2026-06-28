@@ -97,6 +97,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+FRONTEND_DIR = Path(__file__).parent.parent / "frontend" / "dist"
+
 
 async def broadcast_loop():
     while True:
@@ -350,6 +352,23 @@ async def websocket_endpoint(ws: WebSocket):
                 await ws.send_json({"type": "pong"})
     except WebSocketDisconnect:
         manager.disconnect(ws)
+
+
+if FRONTEND_DIR.exists():
+    from fastapi.responses import FileResponse
+
+    @app.get("/{path:path}")
+    async def catch_all(path: str):
+        file_path = FRONTEND_DIR / path
+        if file_path.exists() and file_path.is_file():
+            return FileResponse(str(file_path))
+        return FileResponse(str(FRONTEND_DIR / "index.html"))
+
+
+def run():
+    """Sync entry point for console_scripts."""
+    import uvicorn
+    uvicorn.run("backend.main:app", host="0.0.0.0", port=8000, reload=False)
 
 
 if __name__ == "__main__":

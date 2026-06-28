@@ -1,3 +1,3 @@
-"""AgTrade - Multi-agent automated trading system"""
+"""AgTrade - Multi-agent autonomous trading bot"""
 
-__version__ = "0.1.0"
+__version__ = "0.3.0"

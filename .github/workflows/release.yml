@@ -1,0 +1,52 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend
+        run: |
+          cd frontend
+          npm ci
+          npm run build
+
+      - name: Package release
+        run: |
+          mkdir -p dist/backend dist/data dist/logs
+          cp -r frontend/dist dist/frontend
+          cp -r agtrade dist/
+          cp backend/main.py backend/requirements.txt dist/backend/
+          cp .env.example requirements.txt pyproject.toml dist/
+          cp docker-compose.yml dist/
+          cat > dist/start.sh << 'EOF'
+          #!/usr/bin/env bash
+          cd "$(dirname "$0")"
+          [ ! -f .env ] && cp .env.example .env
+          pip install -q -r requirements.txt
+          cd backend && python3 -m uvicorn main:app --host 0.0.0.0 --port 8000
+          EOF
+          chmod +x dist/start.sh
+          cd dist && zip -r ../agtrade-${{ github.ref_name }}.zip .
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: agtrade-${{ github.ref_name }}.zip
+          generate_release_notes: true

@@ -197,5 +197,10 @@ async def main():
         logger.info("AgTrade stopped.")
 
 
+def run():
+    """Sync entry point for console_scripts."""
+    asyncio.run(main())
+
+
 if __name__ == "__main__":
     asyncio.run(main())
