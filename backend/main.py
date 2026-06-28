@@ -84,8 +84,13 @@ def dict_from_row(row) -> dict:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    asyncio.create_task(broadcast_loop())
+    from agtrade.data.live import LivePriceStream
+    price_stream = LivePriceStream()
+    app.state.price_stream = price_stream
+    await price_stream.start()
+    asyncio.create_task(broadcast_loop(price_stream))
     yield
+    await price_stream.stop()
 
 
 app = FastAPI(title="AgTrade Dashboard", lifespan=lifespan)
@@ -100,17 +105,27 @@ app.add_middleware(
 FRONTEND_DIR = Path(__file__).parent.parent / "frontend" / "dist"
 
 
-async def broadcast_loop():
+async def broadcast_loop(price_stream=None):
+    counter = 0
     while True:
-        await asyncio.sleep(2)
+        await asyncio.sleep(3)
+        prices = price_stream.prices if price_stream else {}
+        changes = price_stream.changes if price_stream else {}
+        counter += 1
+        full_update = counter % 4 == 0  # full refresh every 12s
         payload = {
             "type": "update",
-            "portfolio": get_portfolio_data(),
-            "positions": get_positions_data(),
-            "signals": get_signals_data(),
-            "trades": get_trades_data(limit=5),
-            "bot_status": get_bot_status(),
+            "prices": prices,
+            "changes": changes,
         }
+        if full_update:
+            payload.update({
+                "portfolio": get_portfolio_data(),
+                "positions": get_positions_data(),
+                "signals": get_signals_data(),
+                "trades": get_trades_data(limit=5),
+                "bot_status": get_bot_status(),
+            })
         await manager.broadcast(payload)
 
 
@@ -122,7 +137,7 @@ def get_portfolio_data() -> dict:
         row = conn.execute("SELECT * FROM performance ORDER BY date DESC LIMIT 1").fetchone()
         perf = dict_from_row(row)
 
-        trades = conn.execute("SELECT pnl FROM trades WHERE exit_time IS NOT NULL").fetchall()
+        trades = conn.execute("SELECT pnl FROM trades").fetchall()
         total_pnl = sum(t["pnl"] or 0 for t in trades) if trades else 0
         win_rate = 0
         if trades:
@@ -337,9 +352,79 @@ async def close_position(symbol: str):
     return {"status": "closed", "symbol": symbol}
 
 
+@app.get("/api/prices")
+async def prices():
+    ps = getattr(app.state, "price_stream", None)
+    if ps:
+        return JSONResponse({"prices": ps.prices, "changes": ps.changes})
+    return JSONResponse({"prices": {}, "changes": {}})
+
+
+@app.get("/api/agentic/accounts")
+async def agentic_accounts():
+    from agtrade.agentic.account import list_accounts
+    return JSONResponse(list_accounts())
+
+
+@app.get("/api/agentic/account/{account_id}")
+async def agentic_account(account_id: str):
+    from agtrade.agentic.account import get_account, get_account_performance
+    acc = get_account(account_id)
+    if not acc:
+        return JSONResponse({"error": "Not found"}, status_code=404)
+    perf = get_account_performance(account_id)
+    return JSONResponse({**acc, "performance": perf})
+
+
+@app.post("/api/agentic/account")
+async def agentic_create_account(data: dict):
+    from agtrade.agentic.account import create_account
+    name = data.get("name", "AI Agent")
+    balance = float(data.get("initial_balance", 10000))
+    acc = create_account(name=name, initial_balance=balance)
+    return JSONResponse(acc)
+
+
 @app.get("/api/logs")
 async def logs(n: int = 100):
     return JSONResponse(read_logs(n=n))
+
+
+
+@app.get("/mcp")
+async def mcp_sse(request):
+    from mcp.server.models import InitializationOptions
+    from mcp.server.lowlevel import NotificationOptions
+    from mcp.server.sse import SseServerTransport
+    from agtrade.agentic.mcp_server import server as agtrade_mcp_server
+    from starlette.responses import StreamingResponse
+
+    sse = SseServerTransport("/api/mcp/messages")
+
+    async def event_stream():
+        async with sse.connect_sse(request.scope, request.receive, request._send) as (read, write):
+            await agtrade_mcp_server.run(
+                read,
+                write,
+                InitializationOptions(
+                    server_name="AgTrade",
+                    server_version="0.3.0",
+                    capabilities=agtrade_mcp_server.get_capabilities(
+                        notification_options=NotificationOptions(),
+                        experimental_capabilities={},
+                    ),
+                ),
+            )
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@app.post("/api/mcp/messages")
+async def mcp_messages(request):
+    from mcp.server.sse import SseServerTransport
+    sse = SseServerTransport("/api/mcp/messages")
+    await sse.handle_post_message(request.scope, request.receive, request._send)
+    return JSONResponse({})
 
 
 @app.websocket("/ws")
