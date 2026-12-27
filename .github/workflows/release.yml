@@ -4,10 +4,12 @@ on:
   push:
     tags:
       - 'v*'
+  pull_request:
+    branches: [main]
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -17,7 +19,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
@@ -28,6 +30,8 @@ jobs:
           npm run build
 
       - name: Package release
+        env:
+          RELEASE_REF: ${{ github.event_name == 'pull_request' && github.sha || github.ref_name }}
         run: |
           mkdir -p dist/backend dist/data dist/logs
           cp -r frontend/dist dist/frontend
@@ -43,9 +47,10 @@ jobs:
           cd backend && python3 -m uvicorn main:app --host 0.0.0.0 --port 8000
           EOF
           chmod +x dist/start.sh
-          cd dist && zip -r ../agtrade-${{ github.ref_name }}.zip .
+          cd dist && zip -r "../agtrade-${RELEASE_REF}.zip" .
 
       - name: Create Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: agtrade-${{ github.ref_name }}.zip
